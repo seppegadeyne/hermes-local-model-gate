@@ -2,7 +2,7 @@ manifest_version: 2
 name: local-model-gate
 label: Local Model Gate
 kind: standalone
-version: 0.1.0
+version: 0.2.0
 author: Seppe Gadeyne
 license: MIT
 homepage: https://github.com/seppegadeyne/hermes-local-model-gate
@@ -20,7 +20,7 @@ config_schema:
   servers:
     type: dict
     default: {}
-    description: "provider name -> {port, model, start, stop?, activity_file?, idle_stop_minutes?, start_timeout_seconds?}"
+    description: "provider name -> {port, model, start, stop?, activity_file?, idle_stop_minutes?, start_timeout_seconds?, env?}"
   llm_ports:
     type: list
     default: []

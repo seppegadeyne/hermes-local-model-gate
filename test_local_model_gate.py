@@ -55,8 +55,9 @@ class FakeWorld:
     def gpu(self):
         return self.procs
 
-    def run(self, cmd, **_):
+    def run(self, cmd, **kw):
         self.starts += 1
+        self.env = kw.get("env") or {}
         if self.start_brings and self.start_rc == 0:
             port, model = self.start_brings
             self.up[port] = [model]
@@ -106,6 +107,16 @@ class CheckCall(unittest.TestCase):
         self.assertIsNone(refusal)
         self.assertEqual(world.starts, 1)
         self.assertIn("gestart", status[0])
+
+    def test_server_env_reaches_start_script(self):
+        world = FakeWorld(start_brings=(8091, "qwen3.8-flash-next"))
+        cfg = settings(self.tmp)
+        cfg["servers"]["basalt-qwen"]["env"] = {"EXTRA_ARGS": "--reserve 1"}
+        refusal, _ = gate.check_call({"tasks": [{"goal": "x", "option": "build-local-xl"}]}, cfg, DELEGATION,
+                                     **world.kw())
+        self.assertIsNone(refusal)
+        self.assertEqual(world.env.get("EXTRA_ARGS"), "--reserve 1")
+        self.assertIn("PATH", world.env)
 
     def test_other_model_running_refuses(self):
         world = FakeWorld(up={8088: ["inkling-2-mini"]}, start_brings=(8091, "qwen3.8-flash-next"))

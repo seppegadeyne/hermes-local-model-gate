@@ -214,7 +214,9 @@ def ensure_server(provider: str, settings: Mapping[str, Any], probe: Optional[Ca
                       or DEFAULT_START_TIMEOUT)
         t0 = time.monotonic()
         try:
-            res = run([str(start)], capture_output=True, text=True, timeout=timeout)
+            extra_env = entry.get("env") if isinstance(entry.get("env"), Mapping) else {}
+            env = {**os.environ, **{str(k): str(v) for k, v in extra_env.items()}}
+            res = run([str(start)], capture_output=True, text=True, timeout=timeout, env=env)
         except subprocess.TimeoutExpired:
             raise GateRefused(f"startscript {start} liep langer dan {timeout} s")
         tail = " | ".join((getattr(res, "stdout", "") or "").strip().splitlines()[-3:])

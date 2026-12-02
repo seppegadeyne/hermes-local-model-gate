@@ -36,6 +36,7 @@ plugins:
             start: /path/to/start.sh      # must exit 0 once the server answers
             stop: /path/to/stop.sh        # for the idle watcher
             activity_file: /path/to/server.log
+            env: {EXTRA_ARGS: "--some-flag"}   # optional extra environment for the start script
         llm_ports: [8080, 8091]           # every local model port; one answering = GPU taken
         max_foreign_vram_mib: 1536
         start_timeout_seconds: 900
