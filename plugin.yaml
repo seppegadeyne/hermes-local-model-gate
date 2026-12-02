@@ -14,6 +14,8 @@ description: >
 requires_hermes: ">=0.22.5"
 provides_tools: []
 provides_hooks: []
+provides_middleware:
+  - tool_execution
 config_schema:
   servers:
     type: dict
