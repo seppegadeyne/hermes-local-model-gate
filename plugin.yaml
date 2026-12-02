@@ -1,0 +1,37 @@
+manifest_version: 2
+name: local-model-gate
+label: Local Model Gate
+kind: standalone
+version: 0.1.0
+author: Seppe Gadeyne
+license: MIT
+homepage: https://github.com/seppegadeyne/hermes-local-model-gate
+description: >
+  Starts a local model server before a delegate_task child runs on it. Checks that the GPU is
+  free (no other local model, no heavy GPU process), runs the server's start script, verifies the
+  server answers, and can stop it again after a quiet period. Refuses the call with an
+  instruction when the model cannot run.
+requires_hermes: ">=0.22.5"
+provides_tools: []
+provides_hooks: []
+config_schema:
+  servers:
+    type: dict
+    default: {}
+    description: "provider name -> {port, model, start, stop?, activity_file?, idle_stop_minutes?, start_timeout_seconds?}"
+  llm_ports:
+    type: list
+    default: []
+    description: Ports of every local model server; any of them answering means the GPU is taken.
+  max_foreign_vram_mib:
+    type: int
+    default: 1536
+    description: A GPU process above this many MiB (not a listed server) counts as 'GPU busy'.
+  start_timeout_seconds:
+    type: int
+    default: 900
+    description: Longest a start script may run.
+  idle_stop_minutes:
+    type: int
+    default: 0
+    description: Stop a server the gate started after this many quiet minutes (0 = never).
