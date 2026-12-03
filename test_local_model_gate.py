@@ -79,6 +79,23 @@ class TaskProviders(unittest.TestCase):
     def test_legacy_single_task(self):
         self.assertEqual(gate.task_providers({"goal": "a", "option": "security-audit"}, DELEGATION), ["basalt-qwen"])
 
+    def test_explicit_spawn_counts(self):
+        args = {"action": "spawn", "tasks": [{"goal": "a", "option": "build-local"}]}
+        self.assertEqual(gate.task_providers(args, DELEGATION), ["basalt-inkling"])
+
+    def test_control_actions_start_nothing(self):
+        # steer/list/stop never spawn a child, so they must not resolve to the default (local) route
+        local_default = {**DELEGATION, "backends": {"model_map": {**DELEGATION["backends"]["model_map"],
+                                                                   "default": "build-local"}}}
+        for args in ({"action": "steer", "subagent_id": "sa-0-1", "message": "m"},
+                     {"action": "list"},
+                     {"action": "stop", "subagent_id": "sa-0-1"},
+                     {"action": "steer", "subagent_id": "sa-0-1", "message": "m", "tasks": [{"goal": "x"}]}):
+            self.assertEqual(gate.task_providers(args, local_default), [], args)
+
+    def test_call_without_goal_or_tasks_starts_nothing(self):
+        self.assertEqual(gate.task_providers({"subagent_id": "sa-0-1"}, DELEGATION), [])
+
 
 class CheckCall(unittest.TestCase):
     def setUp(self):
@@ -189,6 +206,25 @@ class Middleware(unittest.TestCase):
         gate._ctx = None
         out = gate._middleware(tool_name="delegate_task", args={"tasks": [{"goal": "x", "option": "build-local"}]},
                                next_call=self.next_call)
+        self.assertEqual(self.calls, 1)
+        self.assertEqual(out, '{"results": []}')
+
+    def test_steer_passes_without_probing(self):
+        cfg = settings(self.tmp, start="/nonexistent")
+        gate._ctx = types.SimpleNamespace(get_config=lambda key, default=None: cfg.get(key, default))
+        local_default = {**DELEGATION, "backends": {"model_map": {**DELEGATION["backends"]["model_map"],
+                                                                   "default": "build-local"}}}
+        orig = gate._delegation_config, gate.served_models, gate.gpu_processes
+        gate._delegation_config = lambda: local_default
+        gate.served_models = lambda port, timeout=3.0: self.fail("probed a server for a steer")
+        gate.gpu_processes = lambda: self.fail("read the GPU for a steer")
+        try:
+            out = gate._middleware(tool_name="delegate_task",
+                                   args={"action": "steer", "subagent_id": "sa-0-1", "message": "m"},
+                                   next_call=self.next_call)
+        finally:
+            gate._delegation_config, gate.served_models, gate.gpu_processes = orig
+            gate._ctx = None
         self.assertEqual(self.calls, 1)
         self.assertEqual(out, '{"results": []}')
 

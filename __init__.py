@@ -75,9 +75,11 @@ def _option_providers(delegation: Mapping[str, Any]) -> dict[str, str]:
 
 def task_providers(args: Mapping[str, Any], delegation: Mapping[str, Any]) -> list[str]:
     """The provider each task of a delegate_task call will run on ('' = not known / parent's route)."""
+    if (args.get("action") or "spawn") != "spawn":
+        return []  # steer/list/stop never start a child; resolving them to the default route started servers
     tasks = args.get("tasks")
     if not isinstance(tasks, list) or not tasks:
-        tasks = [args]  # legacy single-task shape
+        tasks = [args] if args.get("goal") else []  # legacy single-task shape
     backend = delegation.get("backend") or "default"
     options = _option_providers(delegation) if backend == "model_map" else {}
     model_map = (delegation.get("backends") or {}).get("model_map") if isinstance(delegation.get("backends"), Mapping) else None
@@ -244,7 +246,7 @@ def check_call(args: Mapping[str, Any], settings: Mapping[str, Any], delegation:
         status = ensure_server(wanted[0], settings, **probes)
     except GateRefused as exc:
         return (f"Niets gestart: de lokale route ({wanted[0]}) kan nu niet draaien, want {exc}. "
-                f"Kies een gehoste route (bv. build of fast) of vraag Seppe het lokale model te stoppen."), []
+                f"Kies een gehoste route (bv. build-cloud of fast) of vraag Seppe het lokale model te stoppen."), []
     return None, [status] if status else []
 
 

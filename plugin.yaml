@@ -2,7 +2,7 @@ manifest_version: 2
 name: local-model-gate
 label: Local Model Gate
 kind: standalone
-version: 0.2.0
+version: 0.2.1
 author: Seppe Gadeyne
 license: MIT
 homepage: https://github.com/seppegadeyne/hermes-local-model-gate
