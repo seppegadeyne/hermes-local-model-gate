@@ -307,9 +307,9 @@ def check_call(args: Mapping[str, Any], settings: Mapping[str, Any], delegation:
         status = ensure_server(wanted[0], settings, **probes)
     except GateRefused as exc:
         if exc.other_model:
-            port = _server(settings, wanted[0]).get("port")
+            port = str(_server(settings, wanted[0]).get("port"))  # as text: settings may hold 8088 or "8088"
             others = {p for p, e in settings["servers"].items()
-                      if isinstance(e, Mapping) and e.get("port") == port and e.get("model") == exc.other_model}
+                      if isinstance(e, Mapping) and str(e.get("port")) == port and e.get("model") == exc.other_model}
             options = sorted(o for o, p in _option_providers(delegation).items() if p in others)
             route_text = f"de route van dat model ({', '.join(options)})" if options else "de route van dat model"
             return (f"Niets gestart: de lokale route ({wanted[0]}) kan nu niet draaien, want {exc}. Twee lokale "
