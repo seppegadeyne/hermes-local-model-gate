@@ -2,7 +2,7 @@ manifest_version: 2
 name: local-model-gate
 label: Local Model Gate
 kind: standalone
-version: 0.2.1
+version: 0.3.0
 author: Seppe Gadeyne
 license: MIT
 homepage: https://github.com/seppegadeyne/hermes-local-model-gate
@@ -10,7 +10,8 @@ description: >
   Starts a local model server before a delegate_task child runs on it. Checks that the GPU is
   free (no other local model, no heavy GPU process), runs the server's start script, verifies the
   server answers, and can stop it again after a quiet period. Refuses the call with an
-  instruction when the model cannot run.
+  instruction when the model cannot run. A server that is working for another model of the same
+  port (requests running or very recent) makes the gate wait briefly and then refuse.
 requires_hermes: ">=0.22.5"
 provides_tools: []
 provides_hooks: []
@@ -37,3 +38,11 @@ config_schema:
     type: int
     default: 0
     description: Stop a server the gate started after this many quiet minutes (0 = never).
+  other_model_quiet_seconds:
+    type: int
+    default: 30
+    description: "A shared server that worked for another model less than this many seconds ago, or has requests running for it, counts as busy (0 = check off)."
+  other_model_wait_seconds:
+    type: int
+    default: 60
+    description: Longest the gate waits for that other model to go quiet before it refuses the call.

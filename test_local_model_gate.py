@@ -48,6 +48,9 @@ class FakeWorld:
         self.start_brings = start_brings
         self.start_rc = start_rc
         self.starts = 0
+        self.st = {}  # port -> /v1/status object
+        self.t = 1000.0
+        self.sleeps = 0
 
     def probe(self, port):
         return self.up.get(port)
@@ -63,8 +66,23 @@ class FakeWorld:
             self.up[port] = [model]
         return types.SimpleNamespace(returncode=self.start_rc, stdout="OK — up na 22s.\n")
 
+    def status(self, port):
+        return self.st.get(port)
+
+    def now(self):
+        return self.t
+
+    def sleep(self, secs):
+        self.sleeps += 1
+        self.t += secs
+        if self.sleeps == self.quiet_after:
+            self.st = {}
+
+    quiet_after = None  # after this many sleeps the status disappears (= server went quiet)
+
     def kw(self):
-        return {"probe": self.probe, "gpu": self.gpu, "run": self.run}
+        return {"probe": self.probe, "gpu": self.gpu, "run": self.run, "status": self.status, "now": self.now,
+                "sleep": self.sleep}
 
 
 class TaskProviders(unittest.TestCase):
@@ -188,6 +206,90 @@ class CheckCall(unittest.TestCase):
         refusal, _ = gate.check_call({"tasks": [{"goal": "x", "option": "build-local-xl"}]}, settings(self.tmp),
                                      DELEGATION, **world.kw())
         self.assertIn("ander model", refusal)
+
+
+def busy_status(model="inkling-2-mini", **kw):
+    return {"model": model, "activity": {"in_flight": 0, **kw.pop("activity", {})}, "concurrency": {}, **kw}
+
+
+class OtherModelBusy(unittest.TestCase):
+    def check(self, st, **cfg):
+        return gate.other_model_busy(8091, "qwen3.8-flash-next", cfg, status=lambda port: st, now=lambda: 1000.0)
+
+    def test_same_model_not_busy(self):
+        self.assertEqual(self.check(busy_status("qwen3.8-flash-next", activity={"in_flight": 3})), ("", ""))
+
+    def test_in_flight_busy(self):
+        reason, loaded = self.check(busy_status(activity={"in_flight": 2}))
+        self.assertIn("2 lopende request(s)", reason)
+        self.assertEqual(loaded, "inkling-2-mini")
+
+    def test_queued_counts(self):
+        reason, _ = self.check(busy_status(concurrency={"running": 1, "queued": 2}))
+        self.assertIn("3 lopende request(s)", reason)
+
+    def test_recent_request_busy_old_request_not(self):
+        reason, _ = self.check(busy_status(activity={"last_request_at": 990}), other_model_quiet_seconds=30)
+        self.assertIn("10 s geleden", reason)
+        self.assertEqual(self.check(busy_status(activity={"last_request_at": 969}), other_model_quiet_seconds=30),
+                         ("", ""))
+
+    def test_quiet_zero_never_asks(self):
+        out = gate.other_model_busy(8091, "m", {"other_model_quiet_seconds": 0},
+                                    status=lambda port: self.fail("status called"))
+        self.assertEqual(out, ("", ""))
+
+    def test_no_status_not_busy(self):
+        self.assertEqual(self.check(None), ("", ""))
+
+    def test_garbage_never_raises(self):
+        for st in ("x", [1], {"model": 5}, {"model": ""}, {"model": "o", "activity": "a", "concurrency": 3},
+                   {"model": "o", "activity": {"in_flight": "2", "last_request_at": True},
+                    "concurrency": {"running": None, "queued": -4}},
+                   {"model": "o", "activity": {"in_flight": True, "last_request_at": "now"}},
+                   {"model": "o", "activity": {"last_request_at": 2000}}):
+            self.assertEqual(self.check(st), ("", ""), st)
+
+
+class SharedServer(unittest.TestCase):
+    """Two providers on one port: the wanted model is listed, but the server works for the other one."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.cfg = settings(self.tmp)
+        self.cfg["servers"]["basalt-qwen"]["port"] = 8088
+        self.world = FakeWorld(up={8088: ["inkling-2-mini", "qwen3.8-flash-next"]})
+        self.world.st = {8088: busy_status(activity={"in_flight": 1})}
+
+    def test_busy_beyond_wait_refuses_without_start(self):
+        with self.assertRaises(gate.GateRefused) as cm:
+            gate.ensure_server("basalt-qwen", self.cfg, **self.world.kw())
+        self.assertEqual(cm.exception.other_model, "inkling-2-mini")
+        self.assertEqual(self.world.starts, 0)
+
+    def test_goes_quiet_after_one_sleep(self):
+        self.world.quiet_after = 1
+        out = gate.ensure_server("basalt-qwen", self.cfg, **self.world.kw())
+        self.assertIn("draaide al", out)
+        self.assertEqual(self.world.sleeps, 1)
+
+    def test_wait_zero_refuses_without_sleeping(self):
+        self.cfg["other_model_wait_seconds"] = 0
+        with self.assertRaises(gate.GateRefused):
+            gate.ensure_server("basalt-qwen", self.cfg, **self.world.kw())
+        self.assertEqual(self.world.sleeps, 0)
+
+    def test_check_call_names_other_option(self):
+        refusal, _ = gate.check_call({"tasks": [{"goal": "x", "option": "build-local-xl"}]}, self.cfg, DELEGATION,
+                                     **self.world.kw())
+        self.assertTrue(refusal.startswith("Niets gestart"))
+        self.assertIn("de route van dat model (build-local)", refusal)
+
+    def test_loaded_model_passes(self):
+        refusal, status = gate.check_call({"tasks": [{"goal": "x", "option": "build-local"}]}, self.cfg, DELEGATION,
+                                          **self.world.kw())
+        self.assertIsNone(refusal)
+        self.assertIn("draaide al", status[0])
 
 
 class Middleware(unittest.TestCase):

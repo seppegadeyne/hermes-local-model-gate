@@ -44,7 +44,7 @@ def _settings() -> dict[str, Any]:
     if _ctx is None:
         return {}
     keys = ("servers", "llm_ports", "max_foreign_vram_mib", "start_timeout_seconds", "idle_stop_minutes",
-            "lock_dir")
+            "lock_dir", "other_model_quiet_seconds", "other_model_wait_seconds")
     return {key: _ctx.get_config(key) for key in keys}
 
 
@@ -113,6 +113,16 @@ def served_models(port: int, timeout: float = 3.0) -> Optional[list[str]]:
     return [i for i in ids if isinstance(i, str)]
 
 
+def server_status(port: int, timeout: float = 3.0) -> Optional[dict]:
+    """The JSON object of GET /v1/status of a local server, or None when it is missing or not an object."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/status", timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace") or "null")
+    except Exception:
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def gpu_processes() -> Optional[list[tuple[str, int]]]:
     """``[(process name, used MiB)]`` from nvidia-smi, or None when it cannot be read."""
     exe = shutil.which("nvidia-smi")
@@ -136,7 +146,54 @@ def gpu_processes() -> Optional[list[tuple[str, int]]]:
 # --------------------------------------------------------------------------------------- gate
 
 class GateRefused(Exception):
-    pass
+    def __init__(self, message: str, other_model: str = ""):
+        super().__init__(message)
+        self.other_model = other_model
+
+
+def _n(value: Any) -> float:
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0 else 0
+
+
+def other_model_busy(port: int, model: str, settings: Mapping[str, Any], status: Optional[Callable] = None,
+                     now: Optional[Callable] = None) -> tuple[str, str]:
+    """``(reason, loaded model)`` when the shared server works for another model, else ``("", "")``."""
+    quiet = settings.get("other_model_quiet_seconds")
+    quiet = 30 if quiet is None else int(quiet)
+    if quiet <= 0:
+        return "", ""
+    st = (status or server_status)(port)
+    if not isinstance(st, Mapping):
+        return "", ""  # no /v1/status = single-model server, no information
+    loaded = st.get("model")
+    if not isinstance(loaded, str) or not loaded or loaded == model:
+        return "", ""
+    activity, concurrency = st.get("activity"), st.get("concurrency")
+    activity = activity if isinstance(activity, Mapping) else {}
+    concurrency = concurrency if isinstance(concurrency, Mapping) else {}
+    running = int(max(_n(activity.get("in_flight")), _n(concurrency.get("running")) + _n(concurrency.get("queued"))))
+    if running > 0:
+        return f"de server op :{port} werkt nu voor {loaded} ({running} lopende request(s))", loaded
+    now = now or time.time
+    last = activity.get("last_request_at")
+    if isinstance(last, (int, float)) and not isinstance(last, bool) and 0 <= now() - last < quiet:
+        return (f"de server op :{port} werkte {int(now() - last)} s geleden nog voor {loaded} "
+                f"(vrij na {quiet} s zonder requests)"), loaded
+    return "", ""
+
+
+def _wait_other_model(port: int, model: str, settings: Mapping[str, Any], status: Callable, now: Callable,
+                      sleep: Callable) -> None:
+    """Wait for another model on the shared server to go quiet; raise GateRefused when it does not."""
+    wait = settings.get("other_model_wait_seconds")
+    wait = 60 if wait is None else int(wait)
+    t0 = now()
+    reason, loaded = other_model_busy(port, model, settings, status, now)
+    while reason and now() - t0 < wait:
+        sleep(5)
+        reason, loaded = other_model_busy(port, model, settings, status, now)
+    if reason:
+        raise GateRefused(reason, other_model=loaded)
 
 
 def _server(settings: Mapping[str, Any], provider: str) -> Optional[Mapping[str, Any]]:
@@ -190,15 +247,18 @@ def _start_idle_watcher(provider: str, entry: Mapping[str, Any], settings: Mappi
 
 
 def ensure_server(provider: str, settings: Mapping[str, Any], probe: Optional[Callable] = None,
-                  gpu: Optional[Callable] = None, run: Optional[Callable] = None) -> str:
+                  gpu: Optional[Callable] = None, run: Optional[Callable] = None, status: Optional[Callable] = None,
+                  now: Optional[Callable] = None, sleep: Optional[Callable] = None) -> str:
     """Make sure the server of ``provider`` answers; returns a status line. Raises GateRefused."""
     probe, gpu, run = probe or served_models, gpu or gpu_processes, run or subprocess.run
+    status, now, sleep = status or server_status, now or time.time, sleep or time.sleep
     entry = _server(settings, provider)
     if entry is None:
         return ""
     port, model, start = int(entry["port"]), str(entry["model"]), entry.get("start")
     models = probe(port)
     if models is not None and model in models:
+        _wait_other_model(port, model, settings, status, now, sleep)
         return f"{provider}: draaide al"
     if models is not None:
         raise GateRefused(f"op :{port} antwoordt een ander model ({', '.join(models)}) dan {model}")
@@ -206,6 +266,7 @@ def ensure_server(provider: str, settings: Mapping[str, Any], probe: Optional[Ca
         fcntl.flock(lock, fcntl.LOCK_EX)  # one start at a time, across sessions and gateways
         models = probe(port)
         if models is not None and model in models:
+            _wait_other_model(port, model, settings, status, now, sleep)
             return f"{provider}: draaide al"
         busy = gpu_busy_reason(settings, port, probe, gpu)
         if busy:
@@ -245,6 +306,16 @@ def check_call(args: Mapping[str, Any], settings: Mapping[str, Any], delegation:
     try:
         status = ensure_server(wanted[0], settings, **probes)
     except GateRefused as exc:
+        if exc.other_model:
+            port = _server(settings, wanted[0]).get("port")
+            others = {p for p, e in settings["servers"].items()
+                      if isinstance(e, Mapping) and e.get("port") == port and e.get("model") == exc.other_model}
+            options = sorted(o for o, p in _option_providers(delegation).items() if p in others)
+            route_text = f"de route van dat model ({', '.join(options)})" if options else "de route van dat model"
+            return (f"Niets gestart: de lokale route ({wanted[0]}) kan nu niet draaien, want {exc}. Twee lokale "
+                    f"modellen tegelijk op één server wisselen bij elke beurt en maken alle kinderen veel trager. "
+                    f"Kies {route_text}, wacht tot die kinderen klaar zijn, of kies een gehoste route "
+                    f"(bv. build-cloud)."), []
         return (f"Niets gestart: de lokale route ({wanted[0]}) kan nu niet draaien, want {exc}. "
                 f"Kies een gehoste route (bv. build-cloud of fast) of vraag Seppe het lokale model te stoppen."), []
     return None, [status] if status else []

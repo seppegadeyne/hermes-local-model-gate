@@ -4,7 +4,11 @@ Hermes plugin that makes local model routes safe to hand to `delegate_task`. Whe
 routed to a local model server (a `model_map` option of the advanced-delegation plugin, or
 `delegation.provider` in the default backend), the gate runs before any child starts:
 
-1. Server already answers with the expected model id: nothing to do.
+1. Server already answers with the expected model id: nothing to do, unless the same server (one port,
+   several models) reports through `/v1/status` that it is working for another model, with requests
+   running or the last one less than `other_model_quiet_seconds` ago. The gate then waits up to
+   `other_model_wait_seconds` for it to go quiet and refuses the call otherwise, so two sessions never
+   make the server swap models on every turn. A server without `/v1/status` is never held back.
 2. Otherwise the GPU must be free: no other listed local model server answers, and no GPU process
    holds more than `max_foreign_vram_mib` (desktop, browser and chat apps stay below it).
 3. The server's start script runs (serialized with a file lock across sessions and gateways), and
@@ -41,6 +45,8 @@ plugins:
         max_foreign_vram_mib: 1536
         start_timeout_seconds: 900
         idle_stop_minutes: 30             # 0 = never stop
+        other_model_quiet_seconds: 30     # shared server busy for another model this recently = busy (0 = off)
+        other_model_wait_seconds: 60      # how long to wait for it before refusing
 ```
 
 Enable with `hermes plugins enable local-model-gate`. Changes apply to new sessions.
